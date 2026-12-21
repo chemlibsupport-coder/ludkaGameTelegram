@@ -5,13 +5,15 @@ from html import escape
 from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 from sqlalchemy import select
-from bot.db.models import Giveaway,utcnow
+from bot.db.models import Giveaway,AuditLog,utcnow
 from bot.db.session import SessionLocal
-from bot.services.outbox import enqueue
+from bot.services.outbox import enqueue,deliver_pending
+from bot.config import settings
 
 logger=logging.getLogger(__name__)
 DELIVERY_GRACE_SECONDS=6.0
 RETRY_SECONDS=5.0
+_error_notified:set[int]=set()
 _tasks: dict[int,asyncio.Task]={}
 _locks: dict[int,asyncio.Lock]={}
 
@@ -48,6 +50,8 @@ async def _wait_until_finish(bot: Bot,giveaway_id: int,expected_deadline) -> Non
                             game.winner_id=game.leader_id
                             game.winner_label=game.leader_label
                         game.timer_deadline_at=None
+                        session.add(AuditLog(admin_id=0,action="giveaway_auto_finished",
+                            giveaway_id=game.id,details="timer expired"))
                         group_id=game.group_id
                         if group_id and game.notifications_enabled:
                             winner_id=game.winner_id
@@ -57,11 +61,19 @@ async def _wait_until_finish(bot: Bot,giveaway_id: int,expected_deadline) -> Non
                                    if winner_id else "Победитель не определён."))
                             await enqueue(session,game.id,group_id,text)
                         await session.commit()
+                await deliver_pending(bot,limit=1,giveaway_id=giveaway_id)
                 return
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("Не удалось завершить розыгрыш #%s; проверка повторится через %s сек.",giveaway_id,RETRY_SECONDS)
+                if giveaway_id not in _error_notified:
+                    _error_notified.add(giveaway_id)
+                    try:
+                        await bot.send_message(settings.owner_id,
+                            f"⚠️ Ошибка автоматического завершения розыгрыша #{giveaway_id}. Бот повторит проверку.")
+                    except TelegramAPIError:
+                        logger.warning("Не удалось уведомить владельца об ошибке таймера.")
                 # Reuse the persisted deadline: transient DB failure must never rewrite it.
                 delay=RETRY_SECONDS
     except asyncio.CancelledError:
@@ -69,6 +81,7 @@ async def _wait_until_finish(bot: Bot,giveaway_id: int,expected_deadline) -> Non
     finally:
         current=asyncio.current_task()
         if _tasks.get(giveaway_id) is current: _tasks.pop(giveaway_id,None)
+        _error_notified.discard(giveaway_id)
 
 async def restore(bot: Bot) -> int:
     async with SessionLocal() as session:

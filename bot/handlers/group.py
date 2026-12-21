@@ -13,11 +13,11 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from bot.config import settings
-from bot.db.models import GroupBinding, Giveaway, Participant, Exclusion, GameEvent, utcnow
+from bot.db.models import GroupBinding, Giveaway, Participant, Exclusion, GameEvent, AuditLog, utcnow
 from bot.keyboards import slot_button
 from bot.services.timers import lock_for, schedule, cancel
 from bot.services.audit import record
-from bot.services.outbox import enqueue
+from bot.services.outbox import enqueue,deliver_pending
 
 logger=logging.getLogger(__name__)
 router=Router(name="group_events")
@@ -39,15 +39,15 @@ def is_normal_message(message: Message,bot_id: int) -> bool:
     text=message.text or message.caption or ""
     return not text.lstrip().startswith("/")
 
-async def _eligible(bot: Bot,session: AsyncSession,game: Giveaway,user_id: int) -> bool:
-    if await session.get(Exclusion,(game.id,user_id)) is not None: return False
-    if game.admins_participate: return True
-    try:
-        member=await bot.get_chat_member(game.group_id,user_id)
-        return member.status not in {ChatMemberStatus.ADMINISTRATOR,ChatMemberStatus.CREATOR}
-    except TelegramAPIError:
-        logger.warning("Не удалось проверить статус %s для розыгрыша #%s; отказ в участии",user_id,game.id)
+async def _eligible(session: AsyncSession,game: Giveaway,user_id: int,
+                   participant_is_admin: bool|None) -> bool:
+    if await session.get(Exclusion,(game.id,user_id)) is not None:
         return False
+    if game.admins_participate:
+        return True
+    # The role is checked once per incoming message and reused for all active games.
+    # None means Telegram could not verify the role; fail closed for this game.
+    return participant_is_admin is False
 
 async def _claim_event(session: AsyncSession,game_id: int,message: Message,kind: str) -> bool:
     values={"giveaway_id":game_id,"message_id":message.message_id,"event_type":kind,
@@ -144,13 +144,20 @@ async def process_group_message(message: Message,bot: Bot,session: AsyncSession)
     if not slot_event and not normal: return
     games=(await session.execute(select(Giveaway).where(
         Giveaway.group_id==binding.group_id,Giveaway.status=="active"))).scalars().all()
+    participant_is_admin: bool|None=None
+    if any(not game.admins_participate for game in games):
+        try:
+            member=await bot.get_chat_member(binding.group_id,user.id)
+            participant_is_admin=member.status in {ChatMemberStatus.ADMINISTRATOR,ChatMemberStatus.CREATOR}
+        except TelegramAPIError:
+            logger.warning("Не удалось проверить административный статус участника %s; участие ограничено",user.id)
     for game in games:
         if game.announcement_message_id is None or message.message_id<=game.announcement_message_id:
             continue
         if game.mode=="777" and slot_event:
             async with lock_for(game.id):
                 await session.refresh(game)
-                if game.status!="active" or not await _eligible(bot,session,game,user.id):
+                if game.status!="active" or not await _eligible(session,game,user.id,participant_is_admin):
                     continue
                 try:
                     claimed=await _claim_event(session,game.id,message,"slot")
@@ -164,12 +171,16 @@ async def process_group_message(message: Message,bot: Bot,session: AsyncSession)
                         game.winner_id=user.id
                         game.winner_label=f"@{user.username}" if user.username else user.full_name
                         game.timer_deadline_at=None
+                        session.add(AuditLog(admin_id=0,action="giveaway_winner_777",
+                            giveaway_id=game.id,details=f"user={user.id}; dice=64"))
                         label=html.escape(game.winner_label)
                         if game.notifications_enabled:
                             await enqueue(session,game.id,game.group_id,
                                 f"🏆 <b>{html.escape(game.name)}</b>\nПобедитель: <a href=\"tg://user?id={user.id}\">{label}</a> — три семёрки!")
                         await session.commit()
                         cancel(game.id)
+                        if game.notifications_enabled:
+                            await deliver_pending(bot,limit=1,giveaway_id=game.id)
                     else:
                         await session.commit()
                 except Exception:

@@ -10,7 +10,7 @@ from aiogram.types import CallbackQuery,Message,InlineKeyboardButton,InlineKeybo
 from sqlalchemy import func,select,delete,or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from bot.config import settings
-from bot.db.models import GroupBinding,Giveaway,Participant,Exclusion,Admin,AuditLog,GameEvent
+from bot.db.models import GroupBinding,Giveaway,Participant,Exclusion,Admin,AuditLog,GameEvent,NotificationOutbox
 from bot.keyboards import main_menu,back,giveaway_list,giveaway_actions,confirm,mode_picker,wizard_preview,b
 from bot.middleware import DatabaseMiddleware
 from bot.security import Role,PermissionDenied,get_role,require_role,may_exclude
@@ -21,6 +21,10 @@ from bot.states import CreateGiveaway,EditGiveaway,AddAdmin,AddExclusion,SearchP
 logger=logging.getLogger(__name__)
 router=Router(name="admin_panel")
 PAGE=8
+
+
+def _cancel_markup() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[b("Отмена","wiz:cancel")]])
 
 async def _guard(callback: CallbackQuery,session: AsyncSession,minimum: Role=Role.MODERATOR) -> bool:
     if callback.message is None or callback.message.chat.type!=ChatType.PRIVATE:
@@ -125,7 +129,7 @@ async def open_game(callback: CallbackQuery,session: AsyncSession) -> None:
 async def create_start(callback: CallbackQuery,session: AsyncSession,state: FSMContext) -> None:
     if not await _guard(callback,session,Role.ADMIN): return
     await state.clear();await state.set_state(CreateGiveaway.name)
-    await callback.message.answer("➕ <b>Создание розыгрыша · шаг 1/6</b>\nВведите название (1–100 символов).\nДля отмены нажмите кнопку ниже.",
+    await callback.message.answer("➕ <b>Создание розыгрыша · шаг 1/8</b>\nВведите название (1–100 символов).\nДля отмены нажмите кнопку ниже.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[b("Отмена","wiz:cancel")]]))
     await callback.answer()
 
@@ -138,7 +142,7 @@ async def wizard_name(message: Message,state: FSMContext,session: AsyncSession) 
     if not 1<=len(name)<=100:
         await message.answer("Название должно содержать от 1 до 100 символов. Повторите ввод.");return
     await state.update_data(name=name);await state.set_state(CreateGiveaway.description)
-    await message.answer("Шаг 2/6. Введите описание или отправьте «-», чтобы пропустить.")
+    await message.answer("Шаг 2/8. Введите описание или отправьте «-», чтобы пропустить.",reply_markup=_cancel_markup())
 
 @router.message(CreateGiveaway.description)
 async def wizard_description(message: Message,state: FSMContext,session: AsyncSession) -> None:
@@ -150,7 +154,7 @@ async def wizard_description(message: Message,state: FSMContext,session: AsyncSe
         await message.answer("Описание слишком длинное (максимум 1500 символов).");return
     await state.update_data(description="" if value=="-" else value)
     await state.set_state(CreateGiveaway.timer)
-    await message.answer("Шаг 3/6. Выберите режим:",reply_markup=mode_picker())
+    await message.answer("Шаг 3/8. Выберите режим:",reply_markup=mode_picker())
 
 @router.callback_query(F.data.startswith("wiz:mode:"))
 async def wizard_mode(callback: CallbackQuery,state: FSMContext,session: AsyncSession) -> None:
@@ -162,10 +166,10 @@ async def wizard_mode(callback: CallbackQuery,state: FSMContext,session: AsyncSe
     if mode not in {"777","perebiv"}:
         await callback.answer("Неизвестный режим.",show_alert=True);return
     await state.update_data(mode=mode)
-    prompt=("Шаг 4/6. Укажите продолжительность розыгрыша в секундах. "
+    prompt=("Шаг 4/8. Укажите продолжительность розыгрыша в секундах. "
             "Для 777 отправьте 0, чтобы отключить автозавершение."
-            if mode=="777" else "Шаг 4/6. Укажите таймер «Перебива» в секундах (1–86400).")
-    await callback.message.answer(prompt)
+            if mode=="777" else "Шаг 4/8. Укажите таймер «Перебива» в секундах (1–86400).")
+    await callback.message.answer(prompt,reply_markup=_cancel_markup())
     await callback.answer()
 
 @router.message(CreateGiveaway.timer)
@@ -228,7 +232,7 @@ async def wizard_exclusion_prompt(callback: CallbackQuery,state: FSMContext,sess
     if await state.get_state()!=CreateGiveaway.participation.state:
         await callback.answer("Сначала завершите предыдущий шаг.",show_alert=True);return
     await state.set_state(CreateGiveaway.exclusions)
-    await callback.message.answer("Отправьте Telegram ID для исключения через запятую (до 100 ID). Если исключения не нужны, отправьте -.")
+    await callback.message.answer("Отправьте Telegram ID для исключения через запятую (до 100 ID). Если исключения не нужны, отправьте -.",reply_markup=_cancel_markup())
     await callback.answer()
 
 @router.message(CreateGiveaway.exclusions)
@@ -285,7 +289,7 @@ async def wizard_to_prize(callback: CallbackQuery,state: FSMContext,session: Asy
     if await state.get_state()!=CreateGiveaway.extras.state:
         await callback.answer("Сначала завершите дополнительные параметры.",show_alert=True);return
     await state.set_state(CreateGiveaway.prize)
-    await callback.message.answer("Шаг 7/8. Укажите приз розыгрыша (до 255 символов).")
+    await callback.message.answer("Шаг 7/8. Укажите приз розыгрыша (до 255 символов).",reply_markup=_cancel_markup())
     await callback.answer()
 
 @router.message(CreateGiveaway.prize)
@@ -297,7 +301,7 @@ async def wizard_prize(message: Message,state: FSMContext,session: AsyncSession)
     if not 1<=len(prize)<=255:
         await message.answer("Название приза должно содержать 1–255 символов.");return
     await state.update_data(prize=prize);await state.set_state(CreateGiveaway.announcement)
-    await message.answer("Шаг 8/8. Дополнительный текст объявления в группу или «-» для стандартного текста.")
+    await message.answer("Шаг 8/8. Дополнительный текст объявления в группу или «-» для стандартного текста.",reply_markup=_cancel_markup())
 
 @router.message(CreateGiveaway.announcement)
 async def wizard_announcement(message: Message,state: FSMContext,session: AsyncSession) -> None:
@@ -433,6 +437,11 @@ async def apply_confirmed(callback: CallbackQuery,bot,session: AsyncSession) -> 
     elif action=="delete":
         if game.status in {"active","paused"}:
             await callback.answer("Сначала завершите розыгрыш.",show_alert=True);return
+        pending=int(await session.scalar(select(func.count()).select_from(NotificationOutbox).where(
+            NotificationOutbox.giveaway_id==gid,NotificationOutbox.delivered_at.is_(None))) or 0)
+        if pending:
+            await callback.answer("Сначала дождитесь доставки сохранённого результата. Бот повторит отправку автоматически.",show_alert=True)
+            return
         await record(session,callback.from_user.id,"giveaway_deleted",gid,game.name)
         await session.execute(delete(Giveaway).where(Giveaway.id==gid))
         await session.commit()
@@ -451,10 +460,29 @@ async def settings_change(callback: CallbackQuery,session: AsyncSession,state: F
     game=await session.get(Giveaway,gid)
     if game is None:
         await callback.answer("Розыгрыш не найден.",show_alert=True);return
+    if field in {"name","description","prize","announcement"}:
+        if game.status!="draft":
+            await callback.answer("Текстовые поля можно менять только у черновика.",show_alert=True);return
+        state_map={"name":EditGiveaway.name,"description":EditGiveaway.description,
+                   "prize":EditGiveaway.prize,"announcement":EditGiveaway.announcement}
+        prompts={"name":"Введите новое название (1–100 символов).",
+                 "description":"Введите новое описание до 1500 символов. Отправьте - для очистки.",
+                 "prize":"Введите новый приз (1–255 символов).",
+                 "announcement":"Введите новый текст объявления до 3000 символов. Отправьте - для стандартного текста."}
+        await state.set_state(state_map[field]);await state.update_data(giveaway_id=gid)
+        await callback.message.answer(prompts[field],reply_markup=_cancel_markup())
+        await callback.answer();return
     if field=="timer":
         await state.set_state(EditGiveaway.timer);await state.update_data(giveaway_id=gid)
-        await callback.message.answer("Отправьте новое время в секундах. Для 777 можно указать 0 (без таймера); для «Перебива» — 1–86400.")
+        await callback.message.answer("Отправьте новое время в секундах. Для 777 можно указать 0 (без таймера); для «Перебива» — 1–86400.",reply_markup=_cancel_markup())
         await callback.answer();return
+    if field=="auto":
+        if game.mode!="777":
+            await callback.answer("В режиме «Перебив» завершение уже управляется собственным таймером.",show_alert=True);return
+        if game.status!="draft":
+            await callback.answer("Настройку автозавершения 777 можно менять только у черновика.",show_alert=True);return
+        if game.timer_seconds is None and not game.auto_finish:
+            await callback.answer("Сначала задайте продолжительность 777.",show_alert=True);return
     mapping={"admins":"admins_participate","auto":"auto_finish","notify":"notifications_enabled"}
     if field not in mapping:
         await callback.answer("Неизвестная настройка.",show_alert=True);return
@@ -466,17 +494,67 @@ async def settings_change(callback: CallbackQuery,session: AsyncSession,state: F
     await _open_settings(callback,game)
 
 async def _open_settings(callback: CallbackQuery,game: Giveaway) -> None:
+    auto_line=(f"Автозавершение: {'включено' if game.auto_finish else 'выключено'}"
+               if game.mode=="777" else "Завершение: автоматически по таймеру «Перебива»")
+    rows=[
+        [b("✏️ Название",f"set:name:{game.id}"),b("📝 Описание",f"set:description:{game.id}")],
+        [b("🎁 Приз",f"set:prize:{game.id}"),b("📣 Объявление",f"set:announcement:{game.id}")],
+        [b("👮 Участие администраторов",f"set:admins:{game.id}")],
+        [b("⏱ Изменить таймер",f"set:timer:{game.id}")],
+    ]
+    if game.mode=="777":
+        rows.append([b("🏁 Автозавершение",f"set:auto:{game.id}")])
+    rows += [[b("🔔 Уведомления",f"set:notify:{game.id}")],
+             [b("⬅️ К розыгрышу",f"g:{game.id}")]]
     text=(f"⚙️ <b>{html.escape(game.name)}</b>\n\n"
           f"Таймер: {game.timer_seconds if game.timer_seconds else 'не задан'} сек.\n"
           f"Участие администраторов: {'разрешено' if game.admins_participate else 'запрещено'}\n"
-          f"Автозавершение: {'включено' if game.auto_finish else 'выключено'}\n"
-          f"Уведомления: {'включены' if game.notifications_enabled else 'выключены'}")
-    await _edit(callback,text,InlineKeyboardMarkup(inline_keyboard=[
-        [b("👮 Участие администраторов",f"set:admins:{game.id}")],
-        [b("⏱ Изменить таймер",f"set:timer:{game.id}")],
-        [b("🏁 Автозавершение",f"set:auto:{game.id}")],
-        [b("🔔 Уведомления",f"set:notify:{game.id}")],
-        [b("⬅️ К розыгрышу",f"g:{game.id}")]]))
+          f"{auto_line}\nУведомления: {'включены' if game.notifications_enabled else 'выключены'}")
+    await _edit(callback,text,InlineKeyboardMarkup(inline_keyboard=rows))
+
+async def _save_text_setting(message: Message,session: AsyncSession,state: FSMContext,
+                             field: str,maximum: int,allow_clear: bool=False) -> None:
+    if message.chat.type!=ChatType.PRIVATE or not message.from_user: return
+    try: await require_role(session,message.from_user.id,Role.ADMIN)
+    except PermissionDenied:
+        await state.clear();await message.answer("Недостаточно прав.");return
+    raw=(message.text or "").strip()
+    if raw=="-" and allow_clear:
+        value=None
+    else:
+        if not raw or len(raw)>maximum:
+            await message.answer(f"Значение должно содержать от 1 до {maximum} символов. Повторите ввод.")
+            return
+        value=raw
+    data=await state.get_data()
+    game=await session.get(Giveaway,int(data["giveaway_id"]))
+    if game is None:
+        await state.clear();await message.answer("Розыгрыш не найден.");return
+    if game.status!="draft":
+        await state.clear();await message.answer("Настройки черновика больше недоступны после запуска.")
+        return
+    attr={"name":"name","description":"description","prize":"prize","announcement":"announcement_text"}[field]
+    setattr(game,attr,value)
+    await record(session,message.from_user.id,f"setting_{field}_changed",game.id)
+    await session.commit();await state.clear()
+    await message.answer("✅ Изменения сохранены.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[b("Открыть розыгрыш",f"g:{game.id}")],[b("⌂ Главное меню","home")]]))
+
+@router.message(EditGiveaway.name)
+async def edit_name_input(message: Message,session: AsyncSession,state: FSMContext) -> None:
+    await _save_text_setting(message,session,state,"name",100)
+
+@router.message(EditGiveaway.description)
+async def edit_description_input(message: Message,session: AsyncSession,state: FSMContext) -> None:
+    await _save_text_setting(message,session,state,"description",1500,True)
+
+@router.message(EditGiveaway.prize)
+async def edit_prize_input(message: Message,session: AsyncSession,state: FSMContext) -> None:
+    await _save_text_setting(message,session,state,"prize",255)
+
+@router.message(EditGiveaway.announcement)
+async def edit_announcement_input(message: Message,session: AsyncSession,state: FSMContext) -> None:
+    await _save_text_setting(message,session,state,"announcement",3000,True)
 
 @router.message(EditGiveaway.timer)
 async def edit_timer_input(message: Message,session: AsyncSession,state: FSMContext) -> None:
@@ -546,6 +624,7 @@ async def person_details(callback: CallbackQuery,session: AsyncSession) -> None:
     if await may_exclude(session,callback.from_user.id):
         action="restore" if excluded else "exclude"
         rows.append([b("↩️ Вернуть" if excluded else "🚫 Исключить",f"ex:{action}:{gid}:{uid}")])
+    rows.append([b("📜 История активности",f"phistory:{gid}:{uid}")])
     rows.append([b("⬅️ К участникам",f"act:people:{gid}")])
     await _edit(callback,text,InlineKeyboardMarkup(inline_keyboard=rows));await callback.answer()
 
@@ -558,17 +637,37 @@ async def exclusions_page_handler(callback: CallbackQuery,session: AsyncSession)
         await callback.answer("Розыгрыш не найден.",show_alert=True);return
     await _exclusions_page(callback,session,game);await callback.answer()
 
-async def _exclusions_page(callback: CallbackQuery,session: AsyncSession,game: Giveaway) -> None:
+async def _exclusions_page(callback: CallbackQuery,session: AsyncSession,game: Giveaway,page: int=0) -> None:
+    total=int(await session.scalar(select(func.count()).select_from(Exclusion)
+        .where(Exclusion.giveaway_id==game.id)) or 0)
     people=list((await session.execute(select(Exclusion).where(Exclusion.giveaway_id==game.id)
-                 .order_by(Exclusion.full_name).limit(30))).scalars().all())
+        .order_by(Exclusion.full_name).offset(page*PAGE).limit(PAGE))).scalars().all())
     rows=[]
-    for p in people:
-        label=("@" + p.username) if p.username else p.full_name
-        rows.append([b(f"↩️ Вернуть {label[:24]}",f"ex:restore:{game.id}:{p.user_id}")])
+    for person in people:
+        label=("@" + person.username) if person.username else person.full_name
+        rows.append([b(f"↩️ Вернуть {label[:24]}",f"ex:restore:{game.id}:{person.user_id}")])
+    nav=[]
+    if page: nav.append(b("←",f"expage:{game.id}:{page-1}"))
+    if (page+1)*PAGE<total: nav.append(b("→",f"expage:{game.id}:{page+1}"))
+    if nav: rows.append(nav)
     if await may_exclude(session,callback.from_user.id):
-        rows.append([b("➕ Исключить по Telegram ID",f"ex:add:{game.id}")])
+        rows.append([b("➕ Исключить по ID или @username",f"ex:add:{game.id}")])
     rows.append([b("⬅️ К розыгрышу",f"g:{game.id}")])
-    await _edit(callback,f"🚫 <b>Исключения · {html.escape(game.name)}</b>\nПользователей: {len(people)}\nИсключение действует только в этом розыгрыше.",InlineKeyboardMarkup(inline_keyboard=rows))
+    await _edit(callback,f"🚫 <b>Исключения · {html.escape(game.name)}</b>\nПользователей: {total}\nИсключение действует только в этом розыгрыше.",InlineKeyboardMarkup(inline_keyboard=rows))
+
+@router.callback_query(F.data.startswith("expage:"))
+async def exclusion_page(callback: CallbackQuery,session: AsyncSession) -> None:
+    if not await _guard(callback,session): return
+    try:
+        _,raw_id,raw_page=callback.data.split(":")
+        game=await session.get(Giveaway,int(raw_id))
+        page=max(0,int(raw_page))
+    except ValueError:
+        game=None;page=0
+    if game is None:
+        await callback.answer("Розыгрыш не найден.",show_alert=True);return
+    await _exclusions_page(callback,session,game,page)
+    await callback.answer()
 
 @router.callback_query(F.data.startswith("ex:"))
 async def exclusion_action(callback: CallbackQuery,session: AsyncSession,state: FSMContext) -> None:
@@ -583,7 +682,7 @@ async def exclusion_action(callback: CallbackQuery,session: AsyncSession,state: 
         if not await may_exclude(session,callback.from_user.id):
             await callback.answer("Нет права исключать участников.",show_alert=True);return
         await state.set_state(AddExclusion.user_id);await state.update_data(giveaway_id=gid)
-        await callback.message.answer("Отправьте числовой Telegram ID пользователя для исключения из этого розыгрыша.")
+        await callback.message.answer("Отправьте Telegram ID или @username пользователя для исключения из этого розыгрыша.",reply_markup=_cancel_markup())
         await callback.answer();return
     if len(parts)!=4:
         await callback.answer("Некорректный запрос.",show_alert=True);return
@@ -593,9 +692,9 @@ async def exclusion_action(callback: CallbackQuery,session: AsyncSession,state: 
     except ValueError:
         await callback.answer("Некорректный ID.",show_alert=True);return
     person=await session.get(Participant,(gid,uid))
-    if person is None:
-        await callback.answer("Сначала участник должен принять участие в розыгрыше.",show_alert=True);return
     if action=="exclude":
+        if person is None:
+            await callback.answer("Пользователь не найден в участниках этого розыгрыша.",show_alert=True);return
         if await session.get(Exclusion,(gid,uid)) is None:
             session.add(Exclusion(giveaway_id=gid,user_id=uid,username=person.username,
                                   full_name=person.full_name,added_by=callback.from_user.id))
@@ -615,21 +714,66 @@ async def add_exclusion_input(message: Message,session: AsyncSession,state: FSMC
     if message.chat.type!=ChatType.PRIVATE or not message.from_user: return
     if not await may_exclude(session,message.from_user.id):
         await state.clear();await message.answer("Недостаточно прав.");return
-    try: uid=int((message.text or "").strip())
-    except ValueError:
-        await message.answer("Введите целый числовой Telegram ID.");return
-    if uid<=0:
-        await message.answer("Telegram ID должен быть положительным.");return
+    raw=(message.text or "").strip()
+    username=None
+    full_name=None
+    if raw.startswith("@") and len(raw)>1:
+        known=(await session.execute(select(Participant).where(
+            func.lower(Participant.username)==raw[1:].lower())
+            .order_by(Participant.last_seen_at.desc()).limit(1))).scalar_one_or_none()
+        if known is None:
+            await message.answer("Не нашёл @username среди участников прошлых розыгрышей. Введите числовой Telegram ID.")
+            return
+        uid=known.user_id;username=known.username;full_name=known.full_name
+    else:
+        try: uid=int(raw)
+        except ValueError:
+            await message.answer("Введите числовой Telegram ID или @username.")
+            return
+        if uid<=0:
+            await message.answer("Telegram ID должен быть положительным.")
+            return
+        known=(await session.execute(select(Participant).where(Participant.user_id==uid)
+            .order_by(Participant.last_seen_at.desc()).limit(1))).scalar_one_or_none()
+        if known is not None:
+            username=known.username;full_name=known.full_name
     data=await state.get_data();gid=int(data["giveaway_id"])
-    # The ID can be excluded even before their first message; use a placeholder display name.
     row=await session.get(Exclusion,(gid,uid))
     if row is None:
-        session.add(Exclusion(giveaway_id=gid,user_id=uid,username=None,
-                              full_name=f"Пользователь {uid}",added_by=message.from_user.id))
+        session.add(Exclusion(giveaway_id=gid,user_id=uid,username=username,
+                              full_name=full_name or f"Пользователь {uid}",added_by=message.from_user.id))
     await record(session,message.from_user.id,"participant_excluded",gid,str(uid))
     await session.commit();await state.clear()
     await message.answer(f"🚫 Пользователь {uid} исключён только из розыгрыша #{gid}.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[b("К розыгрышу",f"g:{gid}")],[b("Главное меню","home")]]))
+
+@router.callback_query(F.data.startswith("phistory:"))
+async def participant_history(callback: CallbackQuery,session: AsyncSession) -> None:
+    if not await _guard(callback,session): return
+    try:
+        _,raw_game,raw_user=callback.data.split(":")
+        game_id,user_id=int(raw_game),int(raw_user)
+    except ValueError:
+        await callback.answer("Некорректный запрос.",show_alert=True);return
+    game=await session.get(Giveaway,game_id)
+    person=await session.get(Participant,(game_id,user_id))
+    if game is None or person is None:
+        await callback.answer("Участник не найден.",show_alert=True);return
+    events=list((await session.execute(select(GameEvent).where(
+        GameEvent.giveaway_id==game_id,GameEvent.user_id==user_id)
+        .order_by(GameEvent.processed_at.desc()).limit(12))).scalars().all())
+    lines=[]
+    for event in events:
+        stamp=event.message_date.strftime("%d.%m %H:%M:%S UTC")
+        if event.event_type=="slot":
+            lines.append(f"<code>{stamp}</code> · бросок 🎰 — {event.value}")
+        else:
+            lines.append(f"<code>{stamp}</code> · сообщение #{event.message_id}")
+    name=("@" + person.username) if person.username else person.full_name
+    text=f"📜 <b>Активность · {html.escape(name)}</b>\nРозыгрыш: {html.escape(game.name)}\n\n"
+    text+=("\n".join(lines) if lines else "История событий пока пуста.")
+    await _edit(callback,text,back(f"person:{game_id}:{user_id}"))
+    await callback.answer()
 
 @router.callback_query(F.data=="participants:0")
 async def participant_directory(callback: CallbackQuery,session: AsyncSession) -> None:
@@ -644,18 +788,52 @@ async def participant_directory_page(callback: CallbackQuery,session: AsyncSessi
     await _participant_directory(callback,session,page);await callback.answer()
 
 async def _participant_directory(callback: CallbackQuery,session: AsyncSession,page: int) -> None:
-    items=list((await session.execute(select(Participant).order_by(Participant.last_seen_at.desc())
-        .offset(page*PAGE).limit(PAGE))).scalars().all())
+    unique_ids=(await session.execute(
+        select(Participant.user_id,func.max(Participant.last_seen_at).label("last_seen"))
+        .group_by(Participant.user_id)
+        .order_by(func.max(Participant.last_seen_at).desc())
+        .offset(page*PAGE).limit(PAGE)
+    )).all()
     rows=[]
-    for p in items:
-        label=("@" + p.username) if p.username else p.full_name
-        rows.append([b(f"{label[:25]} · #{p.giveaway_id}",f"person:{p.giveaway_id}:{p.user_id}")])
+    for user_id,_ in unique_ids:
+        person=(await session.execute(select(Participant).where(Participant.user_id==user_id)
+            .order_by(Participant.last_seen_at.desc()).limit(1))).scalar_one()
+        label=("@" + person.username) if person.username else person.full_name
+        rows.append([b(f"{label[:26]} · ID {user_id}",f"puser:{user_id}")])
     nav=[]
     if page: nav.append(b("←",f"participants:{page-1}"))
-    if len(items)==PAGE: nav.append(b("→",f"participants:{page+1}"))
+    if len(unique_ids)==PAGE: nav.append(b("→",f"participants:{page+1}"))
     if nav: rows.append(nav)
     rows.append([b("🔎 Поиск участника","search"),b("⌂ Главное меню","home")])
-    await _edit(callback,"👥 <b>Последние участия</b>\nОдин человек может отображаться в нескольких независимых розыгрышах.",InlineKeyboardMarkup(inline_keyboard=rows))
+    await _edit(callback,"👥 <b>Участники</b>\nОдин пользователь показывается один раз, даже если участвовал в разных розыгрышах.",InlineKeyboardMarkup(inline_keyboard=rows))
+
+@router.callback_query(F.data.startswith("puser:"))
+async def participant_overview(callback: CallbackQuery,session: AsyncSession) -> None:
+    if not await _guard(callback,session): return
+    try: user_id=int(callback.data.rsplit(":",1)[1])
+    except ValueError:
+        await callback.answer("Некорректный ID.",show_alert=True);return
+    rows=(await session.execute(select(Participant,Giveaway.name,Giveaway.status,Giveaway.winner_id)
+        .join(Giveaway,Giveaway.id==Participant.giveaway_id)
+        .where(Participant.user_id==user_id)
+        .order_by(Participant.last_seen_at.desc()))).all()
+    if not rows:
+        await callback.answer("Участник не найден.",show_alert=True);return
+    person=rows[0][0]
+    label=("@" + person.username) if person.username else person.full_name
+    total_messages=sum(item.messages_count for item,_,_,_ in rows)
+    total_dice=sum(item.dice_count for item,_,_,_ in rows)
+    wins=sum(1 for _,_,_,winner_id in rows if winner_id==user_id)
+    lines=[f"• #{item.giveaway_id} · {html.escape(name)} — {status}"+(" 🏆" if winner_id==user_id else "") for item,name,status,winner_id in rows[:12]]
+    buttons=[[b(f"Открыть розыгрыш #{item.giveaway_id}",f"person:{item.giveaway_id}:{user_id}")]
+             for item,_,_,_ in rows[:8]]
+    buttons.append([b("⬅️ К участникам","participants:0"),b("⌂ Главное меню","home")])
+    text=(f"👤 <b>{html.escape(label)}</b>\nID: <code>{user_id}</code>\n"
+          f"Участий в розыгрышах: {len(rows)}\nСообщений: {total_messages}\n"
+          f"Бросков 🎰: {total_dice}\nПобед: {wins}\n\n"
+          "<b>Розыгрыши:</b>\n"+"\n".join(lines))
+    await _edit(callback,text,InlineKeyboardMarkup(inline_keyboard=buttons))
+    await callback.answer()
 
 @router.callback_query(F.data=="search")
 async def search_start(callback: CallbackQuery,session: AsyncSession,state: FSMContext) -> None:
@@ -681,11 +859,14 @@ async def search_input(message: Message,session: AsyncSession,state: FSMContext)
     hits=list((await session.execute(stmt.order_by(Participant.last_seen_at.desc()).limit(30))).scalars().all())
     await state.clear()
     rows=[]
+    seen=set()
     for p in hits:
+        if p.user_id in seen: continue
+        seen.add(p.user_id)
         name=("@" + p.username) if p.username else p.full_name
-        rows.append([b(f"{name[:25]} · розыгрыш #{p.giveaway_id}",f"person:{p.giveaway_id}:{p.user_id}")])
+        rows.append([b(f"{name[:28]} · ID {p.user_id}",f"puser:{p.user_id}")])
     rows.append([b("⌂ Главное меню","home")])
-    await message.answer(f"🔎 <b>Результаты поиска</b> · {len(hits)}",reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await message.answer(f"🔎 <b>Результаты поиска</b> · {len(seen)}",reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
 async def _stats_game(callback: CallbackQuery,session: AsyncSession,game: Giveaway) -> None:
     people=int(await session.scalar(select(func.count()).select_from(Participant).where(Participant.giveaway_id==game.id)) or 0)
@@ -709,12 +890,20 @@ async def game_stats_callback(callback: CallbackQuery,session: AsyncSession) -> 
 async def _history_game(callback: CallbackQuery,session: AsyncSession,game: Giveaway) -> None:
     events=list((await session.execute(select(GameEvent).where(GameEvent.giveaway_id==game.id)
         .order_by(GameEvent.processed_at.desc()).limit(10))).scalars().all())
+    audits=list((await session.execute(select(AuditLog).where(AuditLog.giveaway_id==game.id)
+        .order_by(AuditLog.created_at.desc()).limit(10))).scalars().all())
     lines=[]
-    for e in events:
-        stamp=e.message_date.strftime("%d.%m %H:%M:%S UTC")
-        extra=f" · 🎰 {e.value}" if e.event_type=="slot" else ""
-        lines.append(f"<code>{stamp}</code> · ID {e.user_id}{extra}")
-    await _edit(callback,f"📜 <b>История · {html.escape(game.name)}</b>\n\n"+("\n".join(lines) if lines else "Событий пока нет."),back(f"g:{game.id}"))
+    for event in events:
+        stamp=event.message_date.strftime("%d.%m %H:%M:%S UTC")
+        extra=f" · 🎰 {event.value}" if event.event_type=="slot" else ""
+        lines.append((event.processed_at,f"<code>{stamp}</code> · участник {event.user_id}{extra}"))
+    for item in audits:
+        stamp=item.created_at.strftime("%d.%m %H:%M:%S UTC")
+        detail=f" · {html.escape(item.details[:80])}" if item.details else ""
+        lines.append((item.created_at,f"<code>{stamp}</code> · администратор {item.admin_id}: <b>{html.escape(item.action)}</b>{detail}"))
+    lines.sort(key=lambda pair:pair[0],reverse=True)
+    text="\n".join(line for _,line in lines[:15]) or "Событий пока нет."
+    await _edit(callback,f"📜 <b>История · {html.escape(game.name)}</b>\n\n"+text,back(f"g:{game.id}"))
 
 @router.callback_query(F.data.startswith("act:history:"))
 async def game_history_callback(callback: CallbackQuery,session: AsyncSession) -> None:

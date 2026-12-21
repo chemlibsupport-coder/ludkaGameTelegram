@@ -65,3 +65,26 @@ async def test_game_event_and_participant_schema_enforces_event_uniqueness():
             with pytest.raises(IntegrityError): await session.commit()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_custom_settings_are_stored_per_giveaway():
+    engine=create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        Session=async_sessionmaker(engine,expire_on_commit=False)
+        async with Session() as session:
+            first=await create_draft(session,name="Первый",description=None,mode="777",
+                timer_seconds=300,prize="Мишка",announcement_text=None,created_by=10,
+                admins_participate=False,auto_finish=True,notifications_enabled=False)
+            second=await create_draft(session,name="Второй",description=None,mode="perebiv",
+                timer_seconds=45,prize="Роза",announcement_text=None,created_by=10,
+                admins_participate=True,auto_finish=False,notifications_enabled=True)
+            saved_first=await session.get(Giveaway,first.id)
+            saved_second=await session.get(Giveaway,second.id)
+            assert saved_first is not None and saved_second is not None
+            assert (saved_first.admins_participate,saved_first.auto_finish,saved_first.notifications_enabled)==(False,True,False)
+            assert (saved_second.admins_participate,saved_second.auto_finish,saved_second.notifications_enabled)==(True,False,True)
+    finally:
+        await engine.dispose()

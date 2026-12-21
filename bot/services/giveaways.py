@@ -3,13 +3,14 @@ import asyncio
 from datetime import timedelta
 from html import escape
 from aiogram import Bot
+from aiogram.enums import ChatMemberStatus
 from aiogram.exceptions import TelegramAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from bot.db.models import GroupBinding,Giveaway,utcnow
 from bot.keyboards import slot_button
 from bot.services import timers
 from bot.services.audit import record
-from bot.services.outbox import enqueue
+from bot.services.outbox import enqueue,deliver_pending
 
 async def create_draft(session: AsyncSession,*,name: str,description: str|None,mode: str,
                        timer_seconds: int|None,prize: str,announcement_text: str|None,
@@ -52,6 +53,16 @@ async def start(bot: Bot,session: AsyncSession,game_id: int,actor_id: int) -> bo
         binding=await session.get(GroupBinding,1)
         if binding is None or binding.group_id is None or not binding.bot_is_admin:
             raise RuntimeError("Сначала привяжите группу и выдайте боту права администратора.")
+        try:
+            member=await bot.get_chat_member(binding.group_id,bot.id)
+        except TelegramAPIError as exc:
+            binding.bot_is_admin=False
+            await session.commit()
+            raise RuntimeError("Не удалось проверить права бота в группе. Проверьте доступ и повторите запуск.") from exc
+        if member.status not in {ChatMemberStatus.ADMINISTRATOR,ChatMemberStatus.CREATOR}:
+            binding.bot_is_admin=False
+            await session.commit()
+            raise RuntimeError("У бота нет прав администратора в привязанной группе.")
         game.group_id=binding.group_id;game.status="active";game.started_by=actor_id
         game.started_at=utcnow();game.finished_at=None;game.winner_id=None;game.winner_label=None
         game.leader_id=None;game.leader_label=None;game.leader_message_id=None
@@ -118,4 +129,5 @@ async def finish(bot: Bot,session: AsyncSession,game_id: int,actor_id: int) -> b
             await enqueue(session,game.id,group_id,message)
         await session.commit();timers.cancel(game_id)
         await record(session,actor_id,"giveaway_finished",game_id);await session.commit()
+    await deliver_pending(bot,limit=1,giveaway_id=game_id)
     return True
