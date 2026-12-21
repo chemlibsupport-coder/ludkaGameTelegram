@@ -5,8 +5,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker,create_async_engine
 from bot.db.models import Base,Giveaway,Exclusion,GroupBinding,Participant,utcnow
 from bot.handlers.group import _claim_event,_eligible,process_group_message
 
-def make_message(message_id=55,user_id=88):
-    return Message(message_id=message_id,date=datetime(2026,12,21,tzinfo=UTC),
+def make_message(message_id=55,user_id=88,date=None):
+    return Message(message_id=message_id,date=date or datetime(2026,12,21,tzinfo=UTC),
         chat=Chat(id=-100123,type="supergroup"),
         from_user=User(id=user_id,is_bot=False,first_name="Тест"),
         text="Привет")
@@ -81,8 +81,7 @@ async def test_active_perebiv_message_updates_leader_and_timer(monkeypatch):
             session.add(game)
             await session.commit()
             game_id=game.id
-            message=make_message(message_id=2,user_id=88)
-            message.date=datetime.now(UTC)
+            message=make_message(message_id=2,user_id=88,date=datetime.now(UTC))
             await process_group_message(message,FakeBot(),session)
             await session.refresh(game)
             assert game.leader_id==88
