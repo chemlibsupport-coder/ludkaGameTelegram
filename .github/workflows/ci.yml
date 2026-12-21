@@ -7,6 +7,22 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: ludka_test
+          POSTGRES_USER: ludka
+          POSTGRES_PASSWORD: ludka
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ludka -d ludka_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_POSTGRES_URL: postgresql+asyncpg://ludka:ludka@localhost:5432/ludka_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -16,3 +32,4 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: python -m compileall -q bot migrations tests
       - run: pytest -q
+      - run: docker build -t ludka:ci .
