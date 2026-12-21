@@ -75,8 +75,8 @@ async def _participant(session: AsyncSession,game: Giveaway,message: Message,kin
     row.username=user.username
     row.full_name=user.full_name
     row.last_seen_at=now
-    if kind=="slot": row.dice_count+=1
-    else: row.messages_count+=1
+    if kind=="slot": row.dice_count=(row.dice_count or 0)+1
+    else: row.messages_count=(row.messages_count or 0)+1
 
 @router.message(Command("bind"))
 async def bind_group_command(message: Message,session: AsyncSession,bot: Bot) -> None:
