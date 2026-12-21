@@ -1,0 +1,25 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ludka
+      POSTGRES_USER: ludka
+      POSTGRES_PASSWORD: local-dev-password
+    volumes:
+      - ludka_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U ludka -d ludka"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  ludka:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://ludka:local-dev-password@postgres:5432/ludka
+    depends_on:
+      postgres:
+        condition: service_healthy
+volumes:
+  ludka_pg:
