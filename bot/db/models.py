@@ -125,6 +125,7 @@ class NotificationOutbox(Base):
 
 class ProcessedUpdate(Base):
     __tablename__ = "processed_updates"
+    __table_args__ = (Index("ix_processed_updates_processed_at", "processed_at"),)
     update_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     update_type: Mapped[str] = mapped_column(String(32), nullable=False)
     processed_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)

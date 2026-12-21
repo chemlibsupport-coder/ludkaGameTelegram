@@ -51,8 +51,8 @@ async def start(bot: Bot,session: AsyncSession,game_id: int,actor_id: int) -> bo
         game=await session.get(Giveaway,game_id)
         if game is None or game.status!="draft": return False
         binding=await session.get(GroupBinding,1)
-        if binding is None or binding.group_id is None or not binding.bot_is_admin:
-            raise RuntimeError("Сначала привяжите группу и выдайте боту права администратора.")
+        if binding is None or binding.group_id is None or not binding.bot_is_admin or binding.bind_pending:
+            raise RuntimeError("Сначала завершите привязку группы и проверьте права администратора бота.")
         try:
             member=await bot.get_chat_member(binding.group_id,bot.id)
         except TelegramAPIError as exc:

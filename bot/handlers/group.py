@@ -151,6 +151,7 @@ async def process_group_message(message: Message,bot: Bot,session: AsyncSession)
             participant_is_admin=member.status in {ChatMemberStatus.ADMINISTRATOR,ChatMemberStatus.CREATOR}
         except TelegramAPIError:
             logger.warning("Не удалось проверить административный статус участника %s; участие ограничено",user.id)
+    pending_deliveries=[]
     for game in games:
         if game.announcement_message_id is None or message.message_id<=game.announcement_message_id:
             continue
@@ -180,7 +181,7 @@ async def process_group_message(message: Message,bot: Bot,session: AsyncSession)
                         await session.commit()
                         cancel(game.id)
                         if game.notifications_enabled:
-                            await deliver_pending(bot,limit=1,giveaway_id=game.id)
+                            pending_deliveries.append(game.id)
                     else:
                         await session.commit()
                 except Exception:
@@ -214,3 +215,8 @@ async def process_group_message(message: Message,bot: Bot,session: AsyncSession)
                 except Exception:
                     await session.rollback()
                     logger.exception("Ошибка обработки сообщения в розыгрыше #%s",game.id)
+    for completed_id in pending_deliveries:
+        try:
+            await deliver_pending(bot,limit=1,giveaway_id=completed_id)
+        except Exception:
+            logger.exception("Не удалось сразу доставить результат розыгрыша #%s; фоновая очередь повторит отправку",completed_id)

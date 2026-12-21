@@ -21,11 +21,11 @@ async def test_pause_keeps_remaining_time_and_resume_restores_deadline(monkeypat
             game=Giveaway(name="Перебив",mode="perebiv",prize="P",created_by=1,
                 group_id=-100123,status="active",timer_seconds=60,
                 timer_deadline_at=utcnow()+timedelta(seconds=35),
-                leader_id=99,leader_label="@leader")
+                leader_id=99,leader_label="@leader",notifications_enabled=False)
             session.add(game)
             await session.commit()
             game_id=game.id
-            assert await giveaways.pause(session,game_id,actor_id=1) is True
+            assert await giveaways.pause(FakeBot(),session,game_id,actor_id=1) is True
             await session.refresh(game)
             assert game.status=="paused"
             assert game.timer_deadline_at is None
@@ -55,7 +55,7 @@ async def test_manual_finish_uses_last_perebiv_leader_as_winner(monkeypatch):
         async with Session() as session:
             game=Giveaway(name="Последнее сообщение",mode="perebiv",prize="P",
                 created_by=1,group_id=None,status="paused",leader_id=456,
-                leader_label="@winner")
+                leader_label="@winner",notifications_enabled=False)
             session.add(game)
             await session.commit()
             assert await giveaways.finish(FakeBot(),session,game.id,actor_id=1) is True

@@ -46,7 +46,8 @@ async def _home_text(session: AsyncSession) -> str:
     binding=await session.get(GroupBinding,1)
     if binding and binding.group_id:
         group=f"{html.escape(binding.group_title or 'Telegram-группа')} · <code>{binding.group_id}</code>"
-        status="✅ права администратора есть" if binding.bot_is_admin else "⚠️ бот потерял права администратора"
+        status=("⏳ ожидается привязка новой группы" if binding.bind_pending else
+                ("✅ права администратора есть" if binding.bot_is_admin else "⚠️ бот потерял права администратора"))
     elif binding and binding.bind_pending:
         group="Ожидается добавление бота в группу"
         status="⏳ привязка ожидает подтверждения"
@@ -476,13 +477,6 @@ async def settings_change(callback: CallbackQuery,session: AsyncSession,state: F
         await state.set_state(EditGiveaway.timer);await state.update_data(giveaway_id=gid)
         await callback.message.answer("Отправьте новое время в секундах. Для 777 можно указать 0 (без таймера); для «Перебива» — 1–86400.",reply_markup=_cancel_markup())
         await callback.answer();return
-    if field=="auto":
-        if game.mode!="777":
-            await callback.answer("В режиме «Перебив» завершение уже управляется собственным таймером.",show_alert=True);return
-        if game.status!="draft":
-            await callback.answer("Настройку автозавершения 777 можно менять только у черновика.",show_alert=True);return
-        if game.timer_seconds is None and not game.auto_finish:
-            await callback.answer("Сначала задайте продолжительность 777.",show_alert=True);return
     mapping={"admins":"admins_participate","auto":"auto_finish","notify":"notifications_enabled"}
     if field not in mapping:
         await callback.answer("Неизвестная настройка.",show_alert=True);return
@@ -494,22 +488,26 @@ async def settings_change(callback: CallbackQuery,session: AsyncSession,state: F
     await _open_settings(callback,game)
 
 async def _open_settings(callback: CallbackQuery,game: Giveaway) -> None:
+    rows=[]
+    if game.status=="draft":
+        rows += [
+            [b("✏️ Название",f"set:name:{game.id}"),b("📝 Описание",f"set:description:{game.id}")],
+            [b("🎁 Приз",f"set:prize:{game.id}"),b("📣 Объявление",f"set:announcement:{game.id}")],
+            [b("⏱ Изменить таймер",f"set:timer:{game.id}")],
+        ]
+        if game.mode=="777" and game.timer_seconds is not None:
+            rows.append([b("🏁 Автозавершение",f"set:auto:{game.id}")])
+    rows.append([b("👮 Участие администраторов",f"set:admins:{game.id}")])
+    rows.append([b("🔔 Уведомления",f"set:notify:{game.id}")])
+    rows.append([b("⬅️ К розыгрышу",f"g:{game.id}")])
     auto_line=(f"Автозавершение: {'включено' if game.auto_finish else 'выключено'}"
                if game.mode=="777" else "Завершение: автоматически по таймеру «Перебива»")
-    rows=[
-        [b("✏️ Название",f"set:name:{game.id}"),b("📝 Описание",f"set:description:{game.id}")],
-        [b("🎁 Приз",f"set:prize:{game.id}"),b("📣 Объявление",f"set:announcement:{game.id}")],
-        [b("👮 Участие администраторов",f"set:admins:{game.id}")],
-        [b("⏱ Изменить таймер",f"set:timer:{game.id}")],
-    ]
-    if game.mode=="777":
-        rows.append([b("🏁 Автозавершение",f"set:auto:{game.id}")])
-    rows += [[b("🔔 Уведомления",f"set:notify:{game.id}")],
-             [b("⬅️ К розыгрышу",f"g:{game.id}")]]
+    edit_note="" if game.status=="draft" else "\nНазвание, описание, приз и таймер после запуска не редактируются."
     text=(f"⚙️ <b>{html.escape(game.name)}</b>\n\n"
           f"Таймер: {game.timer_seconds if game.timer_seconds else 'не задан'} сек.\n"
           f"Участие администраторов: {'разрешено' if game.admins_participate else 'запрещено'}\n"
-          f"{auto_line}\nУведомления: {'включены' if game.notifications_enabled else 'выключены'}")
+          f"{auto_line}\nУведомления: {'включены' if game.notifications_enabled else 'выключены'}"
+          f"{edit_note}")
     await _edit(callback,text,InlineKeyboardMarkup(inline_keyboard=rows))
 
 async def _save_text_setting(message: Message,session: AsyncSession,state: FSMContext,
@@ -942,7 +940,8 @@ async def system_settings(callback: CallbackQuery,session: AsyncSession) -> None
     binding=await session.get(GroupBinding,1)
     if binding and binding.group_id:
         group=f"{html.escape(binding.group_title or 'Группа')} · <code>{binding.group_id}</code>"
-        status="✅ активна" if binding.bot_is_admin else "⚠️ нет прав администратора"
+        status=("⏳ ожидается замена" if binding.bind_pending else
+                ("✅ активна" if binding.bot_is_admin else "⚠️ нет прав администратора"))
     elif binding and binding.bind_pending: group="Ожидание привязки";status="⏳"
     else: group="Не привязана";status="—"
     rows=[]

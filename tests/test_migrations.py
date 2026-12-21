@@ -18,5 +18,8 @@ def test_alembic_upgrade_creates_all_runtime_tables(tmp_path,monkeypatch):
         assert "ix_notification_pending" in {
             index["name"] for index in inspect(engine).get_indexes("notification_outbox")
         }
+        assert "ix_processed_updates_processed_at" in {
+            index["name"] for index in inspect(engine).get_indexes("processed_updates")
+        }
     finally:
         engine.dispose()

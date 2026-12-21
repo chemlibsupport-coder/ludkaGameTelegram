@@ -22,13 +22,14 @@ async def test_same_telegram_event_is_claimed_only_once_per_giveaway():
             game=Giveaway(name="Test",mode="perebiv",prize="P",created_by=1)
             session.add(game)
             await session.commit()
+            game_id=game.id
             message=make_message()
-            assert await _claim_event(session,game.id,message,"message") is True
+            assert await _claim_event(session,game_id,message,"message") is True
             await session.commit()
-            assert await _claim_event(session,game.id,message,"message") is False
+            assert await _claim_event(session,game_id,message,"message") is False
             await session.rollback()
             # The same Telegram message is still a different game event type.
-            assert await _claim_event(session,game.id,message,"dice") is True
+            assert await _claim_event(session,game_id,message,"dice") is True
     finally:
         await engine.dispose()
 
