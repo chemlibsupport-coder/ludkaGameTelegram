@@ -190,7 +190,7 @@ async def process_group_message(message: Message,bot: Bot,session: AsyncSession)
         elif game.mode=="perebiv" and normal:
             async with lock_for(game.id):
                 await session.refresh(game)
-                if game.status!="active" or not await _eligible(bot,session,game,user.id):
+                if game.status!="active" or not await _eligible(session,game,user.id,participant_is_admin):
                     continue
                 sent_at=message_time(message.date)
                 if game.started_at and sent_at<game.started_at:
